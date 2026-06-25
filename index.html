@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mini Outer Orbit</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="world"></canvas>
+      <section class="hud" aria-label="Telemetria">
+        <div class="hud__brand">Mini Outer Orbit</div>
+        <div class="readout">
+          <span>Velocidad</span>
+          <strong id="speed">0 m/s</strong>
+        </div>
+        <div class="readout">
+          <span>Altitud</span>
+          <strong id="altitude">0 m</strong>
+        </div>
+        <div class="readout">
+          <span>Gravedad</span>
+          <strong id="gravity">0 g</strong>
+        </div>
+        <div class="readout">
+          <span>Cuerpo</span>
+          <strong id="nearest">Tierra</strong>
+        </div>
+        <div class="readout">
+          <span>Empuje</span>
+          <strong id="throttle">0%</strong>
+        </div>
+        <div class="status" id="status">Orbita libre</div>
+      </section>
+      <div class="reticle" aria-hidden="true"></div>
+      <div class="burn burn--left" aria-hidden="true"></div>
+      <div class="burn burn--right" aria-hidden="true"></div>
+      <div class="vignette" aria-hidden="true"></div>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
