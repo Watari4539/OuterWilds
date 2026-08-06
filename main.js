@@ -26,7 +26,6 @@ const camera = new THREE.PerspectiveCamera(
 );
 
 const clock = new THREE.Clock();
-const raycaster = new THREE.Raycaster();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
@@ -155,21 +154,18 @@ const atmosphere = new THREE.Mesh(
 bodies[0].atmosphereMesh = atmosphere;
 scene.add(atmosphere);
 
-const cloudMaterial = new THREE.MeshPhongMaterial({
-  map: createCloudTexture(),
-  transparent: true,
-  opacity: 0.8,
-  depthWrite: false,
-});
-
-const earthClouds = new THREE.Mesh(
-  new THREE.SphereGeometry(bodies[0].radius + 8.0, 96, 64),
-  cloudMaterial
-);
-
-bodies[0].cloudMesh = earthClouds;
 const cloudGroup = new THREE.Group();
-cloudGroup.add(earthClouds);
+const earthCloudLayers = [
+  createCloudLayer(bodies[0].radius + 44, 0.28, 1.0),
+  createCloudLayer(bodies[0].radius + 68, 0.21, 1.35),
+  createCloudLayer(bodies[0].radius + 96, 0.15, 1.8),
+];
+for (const layer of earthCloudLayers) {
+  cloudGroup.add(layer);
+}
+cloudGroup.rotation.z = Math.PI / 2.35;
+bodies[0].cloudMesh = earthCloudLayers[0];
+bodies[0].cloudMeshes = earthCloudLayers;
 scene.add(cloudGroup);
 
 const moon = createPlanet({
@@ -211,6 +207,8 @@ scene.add(sun);
 let cameraYaw = 0;
 let cameraPitch = 0;
 let cameraDistance = 42;
+const cameraHeight = 6;
+const cameraCollisionPadding = 7;
 const cameraVelocity = new THREE.Vector3();
 
 window.addEventListener("keydown", (event) => {
@@ -276,7 +274,11 @@ function updateBodies(dt) {
   earthBody.mesh.rotation.y += earthBody.rotationSpeed * dt;
   earthBody.atmosphereMesh.rotation.y += earthBody.rotationSpeed * dt * 0.35;
   cloudGroup.rotation.y += earthBody.rotationSpeed * dt * 0.5;
-  earthBody.cloudMesh.rotation.x = Math.sin(clock.elapsedTime * 0.06) * 0.018;
+  for (const [index, cloudLayer] of earthBody.cloudMeshes.entries()) {
+    cloudLayer.rotation.y += earthBody.rotationSpeed * dt * (0.08 + index * 0.035);
+    cloudLayer.rotation.x = Math.sin(clock.elapsedTime * (0.045 + index * 0.012)) * (0.012 + index * 0.006);
+    cloudLayer.rotation.z = Math.cos(clock.elapsedTime * (0.032 + index * 0.01)) * (0.006 + index * 0.004);
+  }
 
   moonBody.orbitAngle += moonBody.orbitSpeed * dt;
   const angle = moonBody.orbitAngle;
@@ -512,71 +514,37 @@ function resolveCollision(body) {
 }
 
 function updateCamera(dt) {
-  const altitude = ship.altitude !== undefined ? ship.altitude : 0;
-  const isSpace = altitude > 150;
-
   const forward = getShipForward();
-  const focus = tmpA.copy(ship.position).addScaledVector(forward, 8);
   const shipUp = getShipUp();
+  const shipRight = getShipRight();
+  const focus = getCameraFocus(forward);
 
-  if (isSpace) {
-    const offset = new THREE.Vector3(0, 2, 8);
-    offset.applyQuaternion(ship.quaternion);
-    
-    if (pointer.active) {
-       offset.applyAxisAngle(shipUp, cameraYaw);
-       const right = tmpC.crossVectors(shipUp, offset).normalize();
-       offset.applyAxisAngle(right, cameraPitch);
-    }
+  const baseOffset = forward.clone().multiplyScalar(-cameraDistance).addScaledVector(shipUp, cameraHeight);
+  baseOffset.applyAxisAngle(shipUp, cameraYaw);
 
-    const desired = tmpB.copy(ship.position).add(offset);
-    
-    const smooth = 1 - Math.exp(-dt * 8.5);
-    camera.position.lerp(desired, smooth);
-    camera.up.lerp(shipUp, 1 - Math.exp(-dt * 7)).normalize();
-    camera.lookAt(focus.addScaledVector(forward, 10));
-
-    if (!pointer.active) {
-      cameraYaw = THREE.MathUtils.lerp(cameraYaw, 0, 1 - Math.exp(-dt * 2.8));
-      cameraPitch = THREE.MathUtils.lerp(cameraPitch, 0, 1 - Math.exp(-dt * 2.8));
-    }
-
+  let orbitRight = tmpC.crossVectors(shipUp, baseOffset);
+  if (orbitRight.lengthSq() < 0.001) {
+    orbitRight = shipRight.clone();
   } else {
-    const upRef = getStableUpReference();
-    const back = forward.clone().negate();
-    
-    const surfaceDot = back.dot(upRef);
-    if (surfaceDot < 0.05) {
-      back.addScaledVector(upRef, 0.05 - surfaceDot).normalize();
-    }
+    orbitRight.normalize();
+  }
 
-    const baseOffset = back.multiplyScalar(cameraDistance).addScaledVector(upRef, 18);
-    baseOffset.applyAxisAngle(upRef, cameraYaw);
+  baseOffset.applyAxisAngle(orbitRight, cameraPitch);
 
-    let rightAxis = tmpC.crossVectors(upRef, baseOffset);
-    if (rightAxis.lengthSq() < 0.001) {
-        rightAxis = getShipRight(); 
-    } else {
-        rightAxis.normalize();
-    }
-    baseOffset.applyAxisAngle(rightAxis, cameraPitch);
+  const desired = tmpB.copy(ship.position).add(baseOffset);
+  const adjusted = avoidCameraOcclusion(focus, desired, baseOffset, shipUp, shipRight);
+  const smooth = 1 - Math.exp(-dt * 8.5);
 
-    const desired = tmpB.copy(ship.position).add(baseOffset);
-    const adjusted = avoidCameraOcclusion(focus, desired);
-    
-    const smooth = 1 - Math.exp(-dt * 8.5);
-    camera.position.lerp(adjusted, smooth);
-    
-    cameraVelocity.lerp(ship.velocity, 1 - Math.exp(-dt * 3));
-    camera.position.addScaledVector(cameraVelocity, dt * 0.02);
-    
-    camera.up.lerp(upRef, 1 - Math.exp(-dt * 7)).normalize();
-    camera.lookAt(focus.addScaledVector(forward, 10));
+  camera.position.lerp(adjusted, smooth);
+  cameraVelocity.lerp(ship.velocity, 1 - Math.exp(-dt * 3));
+  camera.position.addScaledVector(cameraVelocity, dt * 0.02);
+  camera.position.copy(keepPointOutsideBodies(camera.position, cameraCollisionPadding));
+  camera.up.lerp(shipUp, 1 - Math.exp(-dt * 7)).normalize();
+  camera.lookAt(tmpC.copy(focus).addScaledVector(forward, 10));
 
-    if (!pointer.active) {
-      cameraYaw = THREE.MathUtils.lerp(cameraYaw, 0, 1 - Math.exp(-dt * 2.8));
-      cameraPitch = THREE.MathUtils.lerp(cameraPitch, 0, 1 - Math.exp(-dt * 2.8));
-    }
+  if (!pointer.active) {
+    cameraYaw = THREE.MathUtils.lerp(cameraYaw, 0, 1 - Math.exp(-dt * 2.8));
+    cameraPitch = THREE.MathUtils.lerp(cameraPitch, 0, 1 - Math.exp(-dt * 2.8));
   }
 }
 
@@ -598,18 +566,129 @@ function getStableRightAxis(forward, upRef) {
   return new THREE.Vector3(1, 0, 0);
 }
 
-function avoidCameraOcclusion(focus, desired) {
-  tmpC.copy(desired).sub(focus);
-  const distance = tmpC.length();
+function getCameraFocus(forward) {
+  return keepPointOutsideBodies(ship.position.clone().addScaledVector(forward, 8), 3);
+}
+
+function avoidCameraOcclusion(focus, desired, preferredOffset, shipUp, shipRight) {
+  if (isPointOutsideBodies(desired, cameraCollisionPadding) && isCameraViewClear(focus, desired)) {
+    return desired;
+  }
+
+  const pitchAngles = [
+    0.22,
+    -0.22,
+    0.45,
+    -0.45,
+    0.72,
+    -0.72,
+    1.0,
+    -1.0,
+    1.25,
+    -1.25,
+    1.45,
+    -1.45,
+    1.62,
+    -1.62,
+    1.82,
+    -1.82,
+  ];
+  const yawAngles = [0, 0.35, -0.35, 0.7, -0.7];
+
+  for (const pitch of pitchAngles) {
+    for (const yaw of yawAngles) {
+      const offset = preferredOffset.clone().applyAxisAngle(shipRight, pitch).applyAxisAngle(shipUp, yaw);
+      const candidate = ship.position.clone().add(offset);
+      if (isPointOutsideBodies(candidate, cameraCollisionPadding) && isCameraViewClear(focus, candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  const firstChoice = keepPointOutsideBodies(desired, cameraCollisionPadding);
+  if (isCameraViewClear(focus, firstChoice)) return firstChoice;
+
+  return pullCameraBeforeOccluder(focus, firstChoice);
+}
+
+function isPointOutsideBodies(point, margin) {
+  for (const body of bodies) {
+    const minDistance = body.radius + margin;
+    if (point.distanceToSquared(body.position) < minDistance * minDistance) return false;
+  }
+  return true;
+}
+
+function keepPointOutsideBodies(point, margin) {
+  const adjusted = point.clone();
+
+  for (const body of bodies) {
+    const fromCenter = adjusted.clone().sub(body.position);
+    const minDistance = body.radius + margin;
+
+    if (fromCenter.lengthSq() >= minDistance * minDistance) continue;
+
+    if (fromCenter.lengthSq() < 0.0001) {
+      fromCenter.copy(ship.position).sub(body.position);
+      if (fromCenter.lengthSq() < 0.0001) fromCenter.copy(worldUp);
+    }
+
+    adjusted.copy(body.position).addScaledVector(fromCenter.normalize(), minDistance);
+  }
+
+  return adjusted;
+}
+
+function isCameraViewClear(focus, candidate) {
+  for (const body of bodies) {
+    if (segmentIntersectsBody(focus, candidate, body, 1.5)) return false;
+  }
+  return true;
+}
+
+function segmentIntersectsBody(start, end, body, margin) {
+  const segment = end.clone().sub(start);
+  const lengthSq = segment.lengthSq();
+  if (lengthSq <= 0.0001) return false;
+
+  const radius = body.radius + margin;
+  const toCenter = body.position.clone().sub(start);
+  const t = THREE.MathUtils.clamp(toCenter.dot(segment) / lengthSq, 0, 1);
+  const closest = start.clone().addScaledVector(segment, t);
+
+  return closest.distanceToSquared(body.position) < radius * radius;
+}
+
+function pullCameraBeforeOccluder(focus, desired) {
+  const direction = desired.clone().sub(focus);
+  const distance = direction.length();
   if (distance <= 0.1) return desired;
 
-  raycaster.set(focus, tmpC.normalize());
-  raycaster.far = distance;
-  const intersections = raycaster.intersectObjects(bodies.map((body) => body.mesh), false);
-  if (intersections.length === 0) return desired;
+  direction.normalize();
 
-  const safeDistance = Math.max(intersections[0].distance - 4, 8);
-  return focus.clone().addScaledVector(tmpC.normalize(), safeDistance);
+  let nearestHit = Infinity;
+  for (const body of bodies) {
+    const hit = getRayBodyIntersectionDistance(focus, direction, distance, body);
+    if (hit !== null) nearestHit = Math.min(nearestHit, hit);
+  }
+
+  if (!Number.isFinite(nearestHit)) return keepPointOutsideBodies(desired, cameraCollisionPadding);
+
+  const safeDistance = THREE.MathUtils.clamp(nearestHit - cameraCollisionPadding, 3, distance);
+  return keepPointOutsideBodies(focus.clone().addScaledVector(direction, safeDistance), cameraCollisionPadding);
+}
+
+function getRayBodyIntersectionDistance(origin, direction, maxDistance, body) {
+  const radius = body.radius + 1.5;
+  const oc = origin.clone().sub(body.position);
+  const b = oc.dot(direction);
+  const c = oc.lengthSq() - radius * radius;
+  const discriminant = b * b - c;
+
+  if (discriminant < 0) return null;
+
+  const t = -b - Math.sqrt(discriminant);
+  return t >= 0 && t <= maxDistance ? t : null;
 }
 
 function updateEnvironment() {
@@ -637,7 +716,11 @@ function updateEnvironment() {
   scene.fog.color.copy(targetColor);
   scene.fog.density = 0.00004 * atmFactor;
   
-  earthClouds.material.opacity = atmFactor * THREE.MathUtils.clamp(dayNightFactor * 2, 0, 0.8);
+  for (const cloudLayer of earthCloudLayers) {
+    const baseOpacity = cloudLayer.userData.baseOpacity;
+    cloudLayer.material.opacity =
+      baseOpacity * atmFactor * THREE.MathUtils.clamp(dayNightFactor * 2.1 + 0.18, 0.18, 1);
+  }
   starField.material.opacity = 1 - (atmFactor * THREE.MathUtils.clamp(dayNightFactor * 2, 0, 0.6));
 }
 
@@ -908,45 +991,83 @@ function createEarthTexture() {
   });
 }
 
-function createCloudTexture() {
+function createCloudLayer(radius, opacity, textureScale) {
+  const cloudTexture = createCloudTexture(textureScale);
+  const material = new THREE.MeshPhongMaterial({
+    map: cloudTexture,
+    color: 0xf4fbff,
+    emissive: 0x355a75,
+    emissiveIntensity: 0.06,
+    shininess: 18,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 128, 72), material);
+  mesh.userData.baseOpacity = opacity;
+  return mesh;
+}
+
+function createCloudTexture(textureScale = 1) {
   return createCanvasTexture(1024, (ctx, size) => {
     ctx.clearRect(0, 0, size, size);
 
-    for (let band = 0; band < 9; band++) {
-      const y = size * (0.12 + band * 0.095 + THREE.MathUtils.randFloatSpread(0.035));
-      const height = THREE.MathUtils.randFloat(20, 52);
-      const alpha = THREE.MathUtils.randFloat(0.08, 0.18);
+    for (let band = 0; band < 11; band++) {
+      const y = size * (0.1 + band * 0.082 + THREE.MathUtils.randFloatSpread(0.032));
+      const height = THREE.MathUtils.randFloat(28, 72) / textureScale;
+      const alpha = THREE.MathUtils.randFloat(0.045, 0.13);
       ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
       ctx.beginPath();
-      for (let x = -80; x <= size + 80; x += 28) {
+      for (let x = -90; x <= size + 90; x += 24) {
         const wave =
-          Math.sin(x * 0.012 + band * 1.7) * height * 0.72 +
-          Math.sin(x * 0.027 + band) * height * 0.28;
+          Math.sin(x * 0.013 * textureScale + band * 1.7) * height * 0.72 +
+          Math.sin(x * 0.031 * textureScale + band) * height * 0.28;
         const px = x;
         const py = y + wave;
-        if (x === -80) ctx.moveTo(px, py);
+        if (x === -90) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
-      for (let x = size + 80; x >= -80; x -= 28) {
+      for (let x = size + 90; x >= -90; x -= 24) {
         const wave =
-          Math.sin(x * 0.012 + band * 1.7) * height * 0.72 +
-          Math.sin(x * 0.027 + band) * height * 0.28;
+          Math.sin(x * 0.013 * textureScale + band * 1.7) * height * 0.72 +
+          Math.sin(x * 0.031 * textureScale + band) * height * 0.28;
         ctx.lineTo(x, y + wave + height * THREE.MathUtils.randFloat(0.75, 1.25));
       }
       ctx.closePath();
       ctx.fill();
     }
 
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 360; i++) {
       const x = Math.random() * size;
       const y = Math.random() * size;
-      const w = THREE.MathUtils.randFloat(24, 120);
-      const h = THREE.MathUtils.randFloat(8, 28);
-      const alpha = THREE.MathUtils.randFloat(0.1, 0.34);
-      ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+      const w = THREE.MathUtils.randFloat(28, 145) / textureScale;
+      const h = THREE.MathUtils.randFloat(12, 42) / textureScale;
+      const alpha = THREE.MathUtils.randFloat(0.075, 0.26);
+      const angle = Math.random() * Math.PI;
+      const shade = ctx.createRadialGradient(x - w * 0.22, y - h * 0.28, 1, x, y, Math.max(w, h));
+      shade.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+      shade.addColorStop(0.52, `rgba(235, 247, 255, ${alpha * 0.58})`);
+      shade.addColorStop(1, "rgba(108, 143, 172, 0)");
+      ctx.fillStyle = shade;
       ctx.beginPath();
-      ctx.ellipse(x, y, w, h, Math.random() * Math.PI, 0, Math.PI * 2);
+      ctx.ellipse(x, y, w, h, angle, 0, Math.PI * 2);
       ctx.fill();
+
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.24})`;
+      for (let puff = 0; puff < 3; puff++) {
+        ctx.beginPath();
+        ctx.ellipse(
+          x + THREE.MathUtils.randFloatSpread(w * 0.75),
+          y + THREE.MathUtils.randFloatSpread(h * 0.65),
+          w * THREE.MathUtils.randFloat(0.22, 0.46),
+          h * THREE.MathUtils.randFloat(0.3, 0.62),
+          angle + THREE.MathUtils.randFloatSpread(0.5),
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
 
       if (x - w < 0 || x + w > size) {
         ctx.beginPath();
@@ -962,6 +1083,15 @@ function createCloudTexture() {
         ctx.fill();
       }
     }
+
+    ctx.globalCompositeOperation = "source-atop";
+    const verticalVolume = ctx.createLinearGradient(0, 0, 0, size);
+    verticalVolume.addColorStop(0, "rgba(255,255,255,0.22)");
+    verticalVolume.addColorStop(0.48, "rgba(255,255,255,0)");
+    verticalVolume.addColorStop(1, "rgba(70,94,118,0.18)");
+    ctx.fillStyle = verticalVolume;
+    ctx.fillRect(0, 0, size, size);
+    ctx.globalCompositeOperation = "source-over";
   });
 }
 
